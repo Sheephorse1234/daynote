@@ -84,7 +84,7 @@ test('백업 내려받기와 검증 후 복구, 교체 전 데이터 보존', as
 });
 
 test('오른쪽 스크럽은 즉시 프로젝트를 바꾸고 놓으면 이름이 사라진다', async ({ page }) => {
-  await page.goto('/'); await page.getByRole('button', { name: '예시 넣어보기' }).click();
+  await page.goto('/'); await page.getByRole('textbox').first().fill('26.11.20\nA프로젝트 검토 회의\nA프로젝트 상세설계 [26.11.16~26.11.20]\n26.11.13\nB프로젝트 자료 전달\n참고: 회의 전 공유할 내용 정리');
   await createProject(page, page.locator('textarea').nth(1), 'A프로젝트');
   await createProject(page, page.locator('textarea').nth(4), 'B프로젝트');
   await schedule(page, page.locator('textarea').nth(1));
@@ -331,4 +331,121 @@ test('터치 기본 선택을 막지 않고 네이티브 선택 변경으로 프
   await page.getByRole('button', { name: '닫기', exact: true }).click();
   await row.evaluate(element => { element.focus(); element.setSelectionRange(0, 0); });
   await expect(page.getByRole('toolbar')).toHaveCount(0);
+});
+
+test('한글 조합 Enter는 줄을 나누지 않고 가상 키보드 줄바꿈은 커서 뒤 내용을 보존한다', async ({ page }) => {
+  await page.goto('/');
+  const row = page.locator('textarea').first();
+  await expect(row).toBeEditable();
+  await row.dispatchEvent('compositionstart', { data: '' });
+  await row.fill('한글 작업');
+  await row.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: true });
+  expect(await row.evaluate(input => input.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertLineBreak', isComposing: true })))).toBe(true);
+  await expect(page.locator('textarea')).toHaveCount(1);
+  await row.dispatchEvent('compositionend', { data: '한글 작업' });
+  await row.evaluate(input => {
+    input.setSelectionRange(3, 3);
+    input.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertLineBreak' }));
+  });
+  await expect(page.locator('textarea')).toHaveCount(2);
+  await expect(page.locator('textarea').nth(0)).toHaveValue('한글 ');
+  await expect(page.locator('textarea:focus')).toHaveValue('작업');
+  expect(await page.locator('textarea:focus').evaluate(input => input.selectionStart)).toBe(0);
+  await page.keyboard.insertText('새 ');
+  await expect(page.locator('textarea:focus')).toHaveValue('새 작업');
+  await page.reload(); await expect(page.locator('textarea').nth(1)).toHaveValue('새 작업');
+});
+
+test('날짜 그룹 여백은 한 줄이고 폭을 바꿔도 긴 메모가 잘리지 않는다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('textbox').first().fill('26.11.2\n다음 작업\n\n26.11.1\n' + '긴 메모를 자연스럽게 작성합니다. '.repeat(12));
+  await page.getByRole('heading', { level: 1 }).click();
+  const tasks = page.locator('textarea');
+  const task = (await tasks.nth(1).boundingBox())!, heading = (await tasks.nth(3).boundingBox())!;
+  expect(Math.round(heading.y - task.y - task.height)).toBe(32);
+  const long = tasks.last();
+  const wide = (await long.boundingBox())!.height;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(async () => (await long.boundingBox())!.height).toBeGreaterThan(wide);
+  expect(await long.evaluate(input => input.clientHeight >= input.scrollHeight - 1)).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await long.focus(); await long.press('End');
+  const caret = await long.evaluate(input => input.selectionStart);
+  await page.keyboard.insertText('수정');
+  expect(await long.evaluate(input => input.selectionStart)).toBe(caret + 2);
+});
+
+test('날짜 눈금·하루 일정·기간 막대는 모든 표시 기간에서 같은 좌표를 사용한다', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('daynote.v1', JSON.stringify({ schema: 2, revision: 'geometry', updatedAt: '2026-11-01T00:00:00Z', projects: [{ id: 'p', name: 'A프로젝트', aliases: [] }], lines: [
+    { id: 'date', text: '26.11.1', done: false, pinned: false, schedule: null },
+    ...['A프로젝트 시작', 'A프로젝트 기간 [26.11.1~3]', 'A프로젝트 끝 [26.11.14~14]'].map((text, i) => ({ id: `t${i}`, text, done: false, pinned: false, schedule: { groupId: 'date' } }))]
+  })));
+  await page.goto('/'); await page.getByRole('button', { name: '일정', exact: true }).click();
+  for (const days of [14, 30, 90]) {
+    await page.getByRole('combobox', { name: '표시 기간' }).selectOption(String(days));
+    const first = page.locator('.timeline-row').filter({ hasText: 'A프로젝트 시작' });
+    const track = (await first.locator('.track').boundingBox())!;
+    const diamond = (await first.locator('.milestone').boundingBox())!;
+    expect(Math.abs(diamond.x + diamond.width / 2 - (track.x + track.width / days / 2))).toBeLessThan(1);
+    for (const tick of await page.locator('.axis-tick').all()) {
+      const box = (await tick.boundingBox())!, offset = Number(await tick.getAttribute('data-offset'));
+      expect(Math.abs(box.x + box.width / 2 - (track.x + (offset + .5) / days * track.width))).toBeLessThan(1);
+    }
+    const bar = (await page.locator('.duration-bar').boundingBox())!;
+    expect(Math.abs(bar.x - track.x)).toBeLessThan(1);
+    expect(Math.abs(bar.width - track.width * 3 / days)).toBeLessThan(1);
+    const color = await first.locator('.milestone').evaluate(element => getComputedStyle(element).backgroundColor);
+    expect(await page.locator('.duration-bar').evaluate(element => getComputedStyle(element).backgroundColor)).toBe(color);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  const text = page.locator('.event-text').first(), x = (await text.boundingBox())!.x;
+  await page.locator('.timeline-scroll').evaluate(element => { element.scrollLeft = 250; });
+  expect(Math.abs((await text.boundingBox())!.x - x)).toBeLessThan(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('여러 줄에서 한 줄을 편집해도 다른 줄 높이를 다시 쓰거나 화면을 점프하지 않는다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('textbox').first().fill(Array.from({ length: 100 }, (_, i) => `업무 메모 ${i}`).join('\n'));
+  const row = page.locator('textarea').nth(80);
+  await row.click(); await row.press('End');
+  const y = await page.evaluate(() => window.scrollY);
+  await page.evaluate(() => {
+    const first = document.querySelector('textarea')!;
+    (window as unknown as { heightWrites: number }).heightWrites = 0;
+    new MutationObserver(records => { (window as unknown as { heightWrites: number }).heightWrites += records.length; }).observe(first, { attributes: true, attributeFilter: ['style'] });
+  });
+  await page.keyboard.insertText(' 수정');
+  await expect(row).toHaveValue('업무 메모 80 수정');
+  expect(await page.evaluate(() => (window as unknown as { heightWrites: number }).heightWrites)).toBe(0);
+  expect(Math.abs(await page.evaluate(() => window.scrollY) - y)).toBeLessThan(2);
+});
+
+test('여러 줄 붙여넣기와 Backspace는 선택 범위 밖의 메모를 유지한다', async ({ page }) => {
+  await page.goto('/'); const row = page.locator('textarea').first();
+  await row.fill('회의 준비');
+  await row.evaluate(input => {
+    input.setSelectionRange(2, 3);
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { getData: () => '\nA\nB' } });
+    input.dispatchEvent(event);
+  });
+  expect(await page.locator('textarea').evaluateAll(inputs => inputs.map(input => input.value))).toEqual(['회의', 'A', 'B준비']);
+  await page.locator('textarea:focus').evaluate(input => input.setSelectionRange(0, 0));
+  await page.keyboard.press('Backspace');
+  expect(await page.locator('textarea').evaluateAll(inputs => inputs.map(input => input.value))).toEqual(['회의', 'AB준비']);
+  expect(await page.locator('textarea:focus').evaluate(input => input.selectionStart)).toBe(1);
+});
+
+test('이동한 터치는 고정하지 않고 세로 스크롤은 화면 전환으로 이어지지 않는다', async ({ page }) => {
+  await page.goto('/'); await page.locator('textarea').first().fill('26.11.1\n기존 작업');
+  const heading = page.locator('textarea').first(), box = (await heading.boundingBox())!;
+  await page.mouse.move(box.x + 30, box.y + 16); await page.mouse.down();
+  await page.mouse.move(box.x + 31, box.y + 50); await page.waitForTimeout(550); await page.mouse.up();
+  await expect(page.locator('.pin-dot')).toHaveCount(0);
+  const touch = (x: number, y: number) => ({ identifier: 1, clientX: x, clientY: y });
+  await page.locator('main').dispatchEvent('touchstart', { touches: [touch(500, 300)] });
+  await page.locator('main').dispatchEvent('touchmove', { touches: [touch(499, 330)] });
+  await page.locator('main').dispatchEvent('touchend', { touches: [], changedTouches: [touch(350, 330)] });
+  await expect(page.getByRole('heading', { name: '메모', exact: true })).toBeVisible();
 });

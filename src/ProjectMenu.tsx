@@ -8,7 +8,10 @@ export default function ProjectMenu({ expression, projects, onClose, onSave }: {
   onSave: (target: { id: string } | { name: string }) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [target, setTarget] = useState('');
+  const [target, setTarget] = useState(() => {
+    const matches = projects.filter(project => [project.name, ...project.aliases].includes(expression.trim().normalize('NFC')));
+    return matches.length === 1 ? matches[0].id : '';
+  });
   const [name, setName] = useState(expression);
   const [error, setError] = useState('');
   useEffect(() => { dialog.current?.showModal(); }, []);
@@ -25,7 +28,6 @@ export default function ProjectMenu({ expression, projects, onClose, onSave }: {
         {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
       </select></label>
       {!target && <label>표준 프로젝트명<input aria-label="표준 프로젝트명" value={name} maxLength={100} onChange={event => setName(event.target.value)} required /></label>}
-      <p className="small">메모 표현은 그대로 둡니다. 일정 등록은 별도로 ‘일정에 추가’를 누르세요.</p>
       {error && <p className="warning" role="alert">{error}</p>}
       <button className="primary" type="submit">등록</button>
     </form>

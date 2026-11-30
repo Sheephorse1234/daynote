@@ -26,7 +26,7 @@ export function parseDate(text: string): Day | null {
 
 export type Period = { start: Day; end: Day; label: string };
 const dateToken = '(?:\\d{4}[./-]\\d{1,2}[./-]\\d{1,2}|\\d{2}[./-]\\d{1,2}[./-]\\d{1,2}|\\d{8}|\\d{6})';
-const endToken = `(?:${dateToken}|\\d{4}|\\d{1,2}[./-]\\d{1,2})`;
+const endToken = `(?:${dateToken}|\\d{4}|\\d{1,2}[./-]\\d{1,2}|\\d{1,2})`;
 const periodPattern = new RegExp(`^(${dateToken})\\s*~+\\s*(${endToken})$`);
 const embeddedPeriod = new RegExp(`(^|[\\s\\[(])(${dateToken}\\s*~+\\s*${endToken})(?=$|[\\s\\]),;:!?])`, 'g');
 export function parsePeriod(text: string): Period | null {
@@ -35,8 +35,9 @@ export function parsePeriod(text: string): Period | null {
   const start = parseDate(match[1]);
   if (!start) return null;
   const short = /^(\d{2})(\d{2})$/.exec(match[2]) ?? /^(\d{1,2})[./-](\d{1,2})$/.exec(match[2]);
-  const end = short ? parseDate(`${start.iso.slice(0, 4)}.${short[1]}.${short[2]}`) : parseDate(match[2]);
-  // A short end inherits the stated year only; never guess a year rollover.
+  const end = short ? parseDate(`${start.iso.slice(0, 4)}.${short[1]}.${short[2]}`)
+    : /^\d{1,2}$/.test(match[2]) ? parseDate(`${start.iso.slice(0, 7)}-${match[2]}`) : parseDate(match[2]);
+  // Inherit only the omitted year/month; never guess a month or year rollover.
   if (!end || end.stamp < start.stamp) return null;
   return { start, end, label: `${start.label}~${end.label}` };
 }

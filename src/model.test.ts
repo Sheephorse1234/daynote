@@ -218,3 +218,17 @@ describe('기간 표기 및 이전 저장 데이터 이관', () => {
     expect(() => readBackup(JSON.stringify(note))).toThrow('날짜 줄');
   });
 });
+
+describe('생략한 종료일과 일반 메모 보존', () => {
+  it.each(['261101~~~1103', '26.11.01~~~1103', '26/11.1~11/3', '26.11.1~3', '26.11.1~03'])('%s는 명시한 시작일에서 생략한 부분만 가져온다', text => {
+    expect(parsePeriod(text)?.label).toBe('26.11.1~26.11.3');
+    expect(displayText(text)).toBe('26.11.1~26.11.3');
+  });
+  it.each(['26.11.30~1', '26.12.31~0101', '26.2.1~29', '26.11.1~0', '26.11.1~32'])('%s에 다음 달/해 또는 존재하지 않는 날짜를 만들지 않는다', text => {
+    expect(parsePeriod(text)).toBeNull(); expect(displayText(text)).toBe(text);
+  });
+  it('문서번호와 일반 숫자는 그대로 두고 경계가 있는 기간만 표시한다', () => {
+    for (const text of ['문서번호261101', '문서 261101', '품번261101~~~1103A', '12345678', '메모 26.11.1~3차']) expect(displayText(text)).toBe(text);
+    expect(displayText('검토 [26.11.1~3]')).toBe('검토 [26.11.1~26.11.3]');
+  });
+});

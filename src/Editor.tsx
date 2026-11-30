@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { groupsOf, line, displayText, parseHeading, sortedGroups, splitLine, type Line } from './model';
 
 type Props = { lines: Line[]; disabled: boolean; onChange: (lines: Line[]) => void; onUndo: () => void; onRedo: () => void; onNotice: (text: string) => void; onSchedule: (id: string, enabled: boolean) => void; onProject: (id: string, text: string) => void };
@@ -18,16 +18,37 @@ export default function Editor({ lines, disabled, onChange, onUndo, onRedo, onNo
   const blockUntil = useRef(0);
   const current = useRef({ lines, onChange, disabled });
   current.current = { lines, onChange, disabled };
-  const sorted = sortedGroups(lines).flatMap(group => [...(group.heading ? [group.heading] : []), ...group.lines]);
-  const freeStart = groupsOf(lines).find(group => !group.heading)?.lines[0]?.id;
-  const byId = new Map(lines.map(row => [row.id, row]));
-  const displayed = order ? [...order.map(id => byId.get(id)).filter((row): row is Line => !!row), ...sorted.filter(row => !order.includes(row.id))] : sorted;
+  const sorted = useMemo(() => sortedGroups(lines).flatMap(group => [...(group.heading ? [group.heading] : []), ...group.lines]), [lines]);
+  const freeStart = useMemo(() => groupsOf(lines).find(group => !group.heading)?.lines[0]?.id, [lines]);
+  const byId = useMemo(() => new Map(lines.map(row => [row.id, row])), [lines]);
+  const displayed = useMemo(() => {
+    if (!order) return sorted;
+    const ids = new Set(order);
+    return [...order.map(id => byId.get(id)).filter((row): row is Line => !!row), ...sorted.filter(row => !ids.has(row.id))];
+  }, [order, sorted, byId]);
+  const separators = useMemo(() => {
+    const ids = new Set<string>(); let beforeHeading = false;
+    for (let i = displayed.length - 1; i >= 0; i--) {
+      const row = displayed[i];
+      if (row.text.trim()) beforeHeading = !!parseHeading(row.text);
+      else if (beforeHeading) ids.add(row.id);
+    }
+    return ids;
+  }, [displayed]);
+  const measured = useRef(new WeakMap<HTMLTextAreaElement, { value: string; width: number }>());
+  function resizeInputs() {
+    const changed = [...elements.current.values()].filter(input => {
+      const previous = measured.current.get(input), width = input.clientWidth;
+      if (!width || (previous?.value === input.value && previous.width === width)) return false;
+      measured.current.set(input, { value: input.value, width }); return true;
+    });
+    changed.forEach(input => { input.style.height = 'auto'; });
+    const heights = changed.map(input => Math.max(32, input.scrollHeight));
+    changed.forEach((input, index) => { input.style.height = `${heights[index]}px`; });
+  }
   const focus = (id: string, caret: number) => { pendingFocus.current = { id, caret }; setFocused(id); };
   useLayoutEffect(() => {
-    for (const textarea of elements.current.values()) {
-      textarea.style.height = '0px';
-      textarea.style.height = `${Math.max(32, textarea.scrollHeight)}px`;
-    }
+    resizeInputs();
     const next = pendingFocus.current;
     if (next) {
       const element = elements.current.get(next.id);
@@ -35,6 +56,16 @@ export default function Editor({ lines, disabled, onChange, onUndo, onRedo, onNo
       pendingFocus.current = null;
     }
   }, [lines, focused]);
+  useEffect(() => {
+    let frame = 0, width = 0;
+    const observer = new ResizeObserver(entries => {
+      const next = entries[0].contentRect.width;
+      if (next === width) return;
+      width = next; cancelAnimationFrame(frame); frame = requestAnimationFrame(resizeInputs);
+    });
+    if (root.current) observer.observe(root.current);
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
+  }, []);
   useEffect(() => () => clearTimeout(longPress.current), []);
   const cancelTimer = () => clearTimeout(longPress.current);
   function openMenu(id: string, selectedOnly = false) {
@@ -69,7 +100,7 @@ export default function Editor({ lines, disabled, onChange, onUndo, onRedo, onNo
       });
     };
     const dismiss = (event: Event) => { if (!root.current?.contains(event.target as Node)) setContextMenu(null); };
-    const reposition = () => { setContextMenu(null); syncSelection(); };
+    const reposition = () => { setContextMenu(previous => previous?.text ? previous : null); syncSelection(); };
     // Native selection handles do not consistently drive React's onSelect on iPad.
     // Capture both document-level (older Safari) and textarea-level notifications.
     document.addEventListener('selectionchange', syncSelection, true);
@@ -99,6 +130,22 @@ export default function Editor({ lines, disabled, onChange, onUndo, onRedo, onNo
     ids.splice(at + 1, 0, ...newIds); setOrder(ids);
     onChange(result.lines); focus(result.focusId, result.caret);
   }
+  const inputActions = useRef({ insert });
+  inputActions.current = { insert };
+  useEffect(() => {
+    const editor = root.current!;
+    const beforeInput = (event: InputEvent) => {
+      if (!event.cancelable || event.isComposing || composing.current || current.current.disabled
+        || !['insertLineBreak', 'insertParagraph'].includes(event.inputType)) return;
+      const entry = [...elements.current].find(([, input]) => input === event.target);
+      if (!entry) return;
+      const row = current.current.lines.find(row => row.id === entry[0]);
+      if (!row) return;
+      event.preventDefault(); inputActions.current.insert(row, entry[1].selectionStart, entry[1].selectionEnd, '\n');
+    };
+    editor.addEventListener('beforeinput', beforeInput);
+    return () => editor.removeEventListener('beforeinput', beforeInput);
+  }, []);
   function keyDown(event: KeyboardEvent<HTMLTextAreaElement>, row: Line) {
     if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape') { setContextMenu(null); return; }
@@ -159,7 +206,7 @@ export default function Editor({ lines, disabled, onChange, onUndo, onRedo, onNo
       if (gesture.heading) { event.preventDefault(); event.stopPropagation(); blockUntil.current = Date.now() + 650; }
       return;
     }
-    if (gesture.moved || disabled) return;
+    if (gesture.moved || disabled || composing.current) { lastTap.current = null; return; }
     const row = lines.find(item => item.id === gesture.id);
     if (!row || parseHeading(row.text) || !row.text.trim()) return;
     const input = elements.current.get(row.id);
@@ -178,8 +225,7 @@ export default function Editor({ lines, disabled, onChange, onUndo, onRedo, onNo
     onPointerUpCapture={pointerUp} onPointerCancel={() => { cancelTimer(); press.current = null; lastTap.current = null; }}>
     {displayed.map((row, index) => {
       const day = parseHeading(row.text);
-      const nextContent = displayed.slice(index + 1).find(item => item.text.trim());
-      const separator = !row.text.trim() && nextContent && parseHeading(nextContent.text) && focused !== row.id;
+      const separator = separators.has(row.id) && focused !== row.id;
       return <div key={row.id} className={`note-line ${day ? 'date-line' : ''} ${day && index > 0 ? 'group-gap' : ''} ${row.done && !day ? 'done' : ''} ${separator ? 'collapsed-blank' : ''}`}>
         {row.id === freeStart && lines.some(item => parseHeading(item.text)) && <p className="free-label">자유 메모</p>}
         {day && row.pinned && <span className="pin-dot" title="상단 고정" aria-label="상단 고정">●</span>}
@@ -202,11 +248,13 @@ export default function Editor({ lines, disabled, onChange, onUndo, onRedo, onNo
       <button onClick={() => { onSchedule(contextMenu.id, !byId.get(contextMenu.id)!.schedule); setContextMenu(null); }}>{byId.get(contextMenu.id)!.schedule ? '일정에서 해제' : '일정에 추가'}</button>
       {contextMenu.text && <button onClick={() => { onProject(contextMenu.id, contextMenu.text); setContextMenu(null); }}>프로젝트</button>}
     </div>}
-    <button className="write-more" disabled={disabled} onClick={() => {
+    <button className="write-more" aria-label="계속 쓰기" disabled={disabled} onClick={() => {
+      const last = displayed.at(-1);
+      if (last && !last.text) { focus(last.id, 0); return; }
       const added = line();
       const after = lines.findIndex(row => row.id === displayed.at(-1)?.id) + 1;
       onChange([...lines.slice(0, after), added, ...lines.slice(after)]);
       setOrder([...displayed.map(row => row.id), added.id]); focus(added.id, 0);
-    }}>계속 쓰기 <span aria-hidden="true">↵</span></button>
+    }} />
   </div>;
 }
